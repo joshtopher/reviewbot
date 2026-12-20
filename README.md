@@ -49,7 +49,11 @@ verdict = review(
 - `second_opinion=True`: after an approval, a second reviewer tries to break the change, and
   both must approve. One extra call, only on approvals.
 
-All three are off by default, so existing callers behave exactly as before.
+- `sorted_findings=True`: the verdict also lists every problem it saw as `must_fix`,
+  `worth_a_look` or `minor` (`verdict.findings`, `verdict.must_fix`), so a fixer can skip the
+  small stuff. Same single call. An approval with a `must_fix` finding is refused as invalid.
+
+All of these are off by default, so existing callers behave exactly as before.
 
 ## Install
 

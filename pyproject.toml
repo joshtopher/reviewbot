@@ -1,6 +1,6 @@
 [project]
 name = "jf-reviewbot"
-version = "0.2.0"
+version = "0.3.0"
 description = "A reviewer agent: reads code plus a report and returns approve or reject with a reason code you define."
 readme = "README.md"
 requires-python = ">=3.11"

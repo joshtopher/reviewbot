@@ -118,3 +118,40 @@ def test_second_opinion_skipped_on_reject():
     call = fake_call({"approved": False, "reason": "messy_code", "notes": "no"})
     verdict = review("c", "r", reasons=REASONS, second_opinion=True, call=call)
     assert verdict.reason == "messy_code"
+
+
+def test_sorted_findings_off_by_default():
+    assert "findings" not in verdict_schema(REASONS)["properties"]
+    assert "must_fix" not in build_prompt("c", "r", REASONS, "x")
+
+
+def test_sorted_findings():
+    call = fake_call(
+        {
+            "approved": False,
+            "reason": "messy_code",
+            "notes": "rename",
+            "findings": [
+                {"severity": "must_fix", "issue": "x is misleading"},
+                {"severity": "minor", "issue": "long line"},
+            ],
+        }
+    )
+    verdict = review("c", "r", reasons=REASONS, sorted_findings=True, call=call)
+    assert [f.issue for f in verdict.must_fix] == ["x is misleading"]
+    assert len(verdict.findings) == 2
+    assert "must_fix" in call.seen["prompt"]
+    assert "findings" in call.seen["kwargs"]["schema"]["required"]
+
+
+def test_approve_with_must_fix_raises():
+    call = fake_call(
+        {
+            "approved": True,
+            "reason": "none",
+            "notes": "ok",
+            "findings": [{"severity": "must_fix", "issue": "bug"}],
+        }
+    )
+    with pytest.raises(AgentCallError):
+        review("c", "r", reasons=REASONS, sorted_findings=True, call=call)

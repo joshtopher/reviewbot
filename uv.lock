@@ -27,7 +27,7 @@ source = { git = "https://github.com/joshtopher/agent-toolkit?subdirectory=packa
 
 [[package]]
 name = "jf-reviewbot"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "jf-agentcall" },

@@ -28,16 +28,32 @@ class Evidence:
         return f"- [{mark}] {self.name}" + (f": {self.detail}" if self.detail else "")
 
 
+SEVERITIES = ("must_fix", "worth_a_look", "minor")
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One problem the reviewer saw, when you ask for sorted findings."""
+
+    severity: str  # must_fix, worth_a_look or minor
+    issue: str
+
+
 @dataclass(frozen=True)
 class Verdict:
     approved: bool
     reason: str | None
     notes: str
     cost_usd: float | None = None
+    findings: tuple[Finding, ...] = ()
+
+    @property
+    def must_fix(self) -> list[Finding]:
+        return [f for f in self.findings if f.severity == "must_fix"]
 
 
-def verdict_schema(reasons: Mapping[str, str]) -> dict[str, Any]:
-    return {
+def verdict_schema(reasons: Mapping[str, str], sorted_findings: bool = False) -> dict[str, Any]:
+    schema: dict[str, Any] = {
         "type": "object",
         "properties": {
             "approved": {"type": "boolean"},
@@ -47,6 +63,29 @@ def verdict_schema(reasons: Mapping[str, str]) -> dict[str, Any]:
         "required": ["approved", "reason", "notes"],
         "additionalProperties": False,
     }
+    if sorted_findings:
+        schema["properties"]["findings"] = {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "severity": {"type": "string", "enum": list(SEVERITIES)},
+                    "issue": {"type": "string", "maxLength": 300},
+                },
+                "required": ["severity", "issue"],
+                "additionalProperties": False,
+            },
+        }
+        schema["required"].append("findings")
+    return schema
+
+
+SORTED_FINDINGS_RULES = (
+    "\nAlso list every problem you see in findings, each with a severity: must_fix when a "
+    "rejection reason applies, worth_a_look when it may matter, minor for style. Approve only "
+    "if nothing is must_fix. An empty list is fine.\n"
+)
 
 
 def build_prompt(
@@ -55,6 +94,7 @@ def build_prompt(
     reasons: Mapping[str, str],
     instructions: str,
     evidence: Sequence[Evidence] = (),
+    sorted_findings: bool = False,
 ) -> str:
     reason_lines = "\n".join(f"- {key}: {desc}" for key, desc in reasons.items())
     prompt = (
@@ -65,6 +105,8 @@ def build_prompt(
         f"Rejection reasons:\n{reason_lines}\n\n"
         f"<code>\n{code}\n</code>\n\n<report>\n{report}\n</report>\n"
     )
+    if sorted_findings:
+        prompt += SORTED_FINDINGS_RULES
     if evidence:
         lines = "\n".join(e.line() for e in evidence)
         prompt += (
@@ -90,6 +132,7 @@ def review(
     evidence: Sequence[Evidence] | None = None,
     require_evidence: bool = False,
     second_opinion: bool = False,
+    sorted_findings: bool = False,
     call: Callable[..., Any] = call_agent,
     **agent_kwargs: Any,
 ) -> Verdict:
@@ -100,6 +143,8 @@ def review(
     require_evidence: reject with reason "no_evidence" (no agent call) when evidence is empty.
     second_opinion: after an approval, a second reviewer tries to break the change; both must
         approve. One extra call, only on approvals. Worth it where mistakes are costly.
+    sorted_findings: the verdict also lists every problem seen as must_fix, worth_a_look or
+        minor (Verdict.findings), so a fixer can act on must_fix only. Same single call.
     """
     if not reasons:
         raise ValueError("reasons must name at least one rejection reason")
@@ -119,7 +164,10 @@ def review(
         )
     agent_kwargs.setdefault("tools", [])
     label = agent_kwargs.pop("label", "reviewbot")
-    verdict = _one_review(code, report, reasons, instructions, evidence, call, label, agent_kwargs)
+    opts = {"sorted_findings": sorted_findings}
+    verdict = _one_review(
+        code, report, reasons, instructions, evidence, call, label, agent_kwargs, **opts
+    )
     if verdict.approved and second_opinion:
         second = _one_review(
             code,
@@ -130,11 +178,14 @@ def review(
             call,
             f"{label}-second",
             agent_kwargs,
+            **opts,
         )
         cost = (verdict.cost_usd or 0) + (second.cost_usd or 0)
         if not second.approved:
-            return Verdict(False, second.reason, "Second reviewer: " + second.notes, cost)
-        return Verdict(True, None, verdict.notes, cost)
+            return Verdict(
+                False, second.reason, "Second reviewer: " + second.notes, cost, second.findings
+            )
+        return Verdict(True, None, verdict.notes, cost, verdict.findings + second.findings)
     return verdict
 
 
@@ -147,10 +198,11 @@ def _one_review(
     call: Callable[..., Any],
     label: str,
     agent_kwargs: dict[str, Any],
+    sorted_findings: bool = False,
 ) -> Verdict:
     result = call(
-        build_prompt(code, report, reasons, instructions, evidence),
-        schema=verdict_schema(reasons),
+        build_prompt(code, report, reasons, instructions, evidence, sorted_findings),
+        schema=verdict_schema(reasons, sorted_findings),
         label=label,
         **agent_kwargs,
     )
@@ -161,9 +213,17 @@ def _one_review(
         raise AgentCallError(f"reviewer approved but gave reason {reason!r}")
     if not approved and reason not in reasons:
         raise AgentCallError(f"reviewer rejected with unknown reason {reason!r}")
+    findings = tuple(
+        Finding(str(f.get("severity")), str(f.get("issue", "")))
+        for f in data.get("findings", []) or []
+        if f.get("severity") in SEVERITIES
+    )
+    if approved and any(f.severity == "must_fix" for f in findings):
+        raise AgentCallError("reviewer approved but listed a must_fix finding")
     return Verdict(
         approved=approved,
         reason=None if approved else reason,
         notes=str(data.get("notes", "")),
         cost_usd=result.cost_usd,
+        findings=findings,
     )
