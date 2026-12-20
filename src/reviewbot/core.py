@@ -185,7 +185,8 @@ def review(
             return Verdict(
                 False, second.reason, "Second reviewer: " + second.notes, cost, second.findings
             )
-        return Verdict(True, None, verdict.notes, cost, verdict.findings + second.findings)
+        # Both approved: keep the first reviewer's list, or the same points show up twice.
+        return Verdict(True, None, verdict.notes, cost, verdict.findings)
     return verdict
 
 
