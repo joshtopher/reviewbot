@@ -1,7 +1,14 @@
 import pytest
 from agentcall import AgentCallError, AgentResult
 
-from reviewbot import build_prompt, review, verdict_schema
+from reviewbot import (
+    EVIDENCE_FAILED,
+    NO_EVIDENCE,
+    Evidence,
+    build_prompt,
+    review,
+    verdict_schema,
+)
 
 REASONS = {"lookahead_bias": "uses the future", "messy_code": "hard to read"}
 
@@ -55,3 +62,59 @@ def test_bad_reason_raises():
             reasons=REASONS,
             call=fake_call({"approved": False, "reason": "vibes", "notes": ""}),
         )
+
+
+def test_failed_evidence_rejects_without_agent_call():
+    def call(prompt, **kwargs):
+        raise AssertionError("no agent call expected")
+
+    verdict = review(
+        "c",
+        "r",
+        reasons=REASONS,
+        evidence=[Evidence("tests pass", True), Evidence("scanner clean", False, "2 left")],
+        call=call,
+    )
+    assert not verdict.approved and verdict.reason == EVIDENCE_FAILED
+    assert "scanner clean: 2 left" in verdict.notes
+
+
+def test_require_evidence():
+    verdict = review("c", "r", reasons=REASONS, require_evidence=True, call=None)
+    assert verdict.reason == NO_EVIDENCE
+
+
+def test_passing_evidence_goes_in_prompt():
+    call = fake_call({"approved": True, "reason": "none", "notes": "ok"})
+    verdict = review("c", "r", reasons=REASONS, evidence=[Evidence("tests pass", True)], call=call)
+    assert verdict.approved
+    assert "[PASS] tests pass" in call.seen["prompt"] and "<evidence>" in call.seen["prompt"]
+
+
+def test_no_evidence_prompt_unchanged():
+    assert "<evidence>" not in build_prompt("c", "r", REASONS, "x")
+
+
+def test_second_opinion_can_veto():
+    answers = [
+        {"approved": True, "reason": "none", "notes": "fine"},
+        {"approved": False, "reason": "messy_code", "notes": "breaks X"},
+    ]
+    labels = []
+
+    def call(prompt, **kwargs):
+        labels.append(kwargs["label"])
+        return AgentResult(data=answers.pop(0), cost_usd=0.01, duration_s=1, attempts=1)
+
+    verdict = review("c", "r", reasons=REASONS, second_opinion=True, call=call)
+    assert not verdict.approved and verdict.reason == "messy_code"
+    assert verdict.notes.startswith("Second reviewer") and labels == [
+        "reviewbot",
+        "reviewbot-second",
+    ]
+
+
+def test_second_opinion_skipped_on_reject():
+    call = fake_call({"approved": False, "reason": "messy_code", "notes": "no"})
+    verdict = review("c", "r", reasons=REASONS, second_opinion=True, call=call)
+    assert verdict.reason == "messy_code"

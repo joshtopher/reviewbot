@@ -22,6 +22,35 @@ print(verdict.approved, verdict.reason, verdict.notes)
 
 Any extra keyword arguments go straight to `agentcall.call_agent` (for example `daily_cap`).
 
+## Prove it works
+
+Borrowed from [pstack](https://github.com/cursor/plugins)'s rule that "done" needs proof, not the
+author's word. Pass what you measured on the change as `evidence`:
+
+```python
+from reviewbot import Evidence, review
+
+verdict = review(
+    code=diff,
+    report="Removes two unused functions.",
+    reasons={"still_used": "removed something that is still used"},
+    evidence=[
+        Evidence("tests pass", True, "41 passed"),
+        Evidence("dead-code check re-run", True, "2 of 2 findings gone, 0 new"),
+    ],
+    require_evidence=True,
+    second_opinion=True,
+)
+```
+
+- Any failed check: rejected with reason `evidence_failed`, and no agent call is spent.
+- `require_evidence=True` and no evidence: rejected with reason `no_evidence`.
+- Passing checks go into the prompt as measured facts. The reviewer still judges the code.
+- `second_opinion=True`: after an approval, a second reviewer tries to break the change, and
+  both must approve. One extra call, only on approvals.
+
+All three are off by default, so existing callers behave exactly as before.
+
 ## Install
 
 ```toml
